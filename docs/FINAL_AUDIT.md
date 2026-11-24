@@ -1,10 +1,18 @@
 # Финальный независимый аудит лабораторной № 5
 
+> Обновление 24.11.2026: после этого функционального аудита выполнена отдельная
+> проверка визуального результата. Обнаружена и исправлена ошибка выбора
+> крупнейшей компоненты repair; добавлена тонкосрезовая серия и новые visible
+> GUI/screenshots. Актуальные выводы и ограничения находятся в
+> `docs/VISUALIZATION_AUDIT.md`. Число баллов ниже является оценкой покрытия
+> рубрикатора, а не официальной оценкой преподавателя и не доказательством
+> визуального качества на любой серии.
+
 Дата: 24.11.2026
 
 Ветка: `feat/lab5-implementation`
 
-Итоговая оценка по оригинальным критериям: **30/30**
+Историческая оценка покрытия оригинальных критериев: **30/30**
 
 Вердикт: **готово к защите; физический ручной прогон вынесен в отдельный checklist**
 
@@ -12,7 +20,8 @@
 
 Полностью изучены оригинальное задание `sources/Лабораторная_5.pdf` (2 страницы), лекция № 10 `sources/10_3D_реконструкция_по_КТ.pdf` (19 страниц), `AGENTS.md`, требования, архитектура, тест-план, конспект лекции, Codex prompts, README и весь прикладной/тестовый код. PDF дополнительно рендерились постранично для визуальной проверки, а не оценивались только по извлечённому тексту.
 
-Проверка проведена независимо от прежних заявлений проекта. Базовый результат был 35 тестов; после финальной доработки — 52 теста и два реальных исследования.
+Проверка проведена независимо от прежних заявлений проекта. Базовый результат
+был 35 тестов; после визуального аудита — 56 тестов и три реальные серии.
 
 ## Почему первоначально было 27/30
 
@@ -69,7 +78,11 @@ Marching Cubes — настоящий Lewiner MC на binary mask, level 0.5, с
 
 Smoothing изменяет координаты, не меняя boundary/component counts и не добавляя non-manifold edges. Decimation действительно уменьшает число треугольников, но для дефектных реальных поверхностей безопасная фактическая редукция может быть меньше целевых 50%; GUI это сообщает. Repair заполняет отверстия до заданного физического размера и по выбору оставляет крупнейшую компоненту; работа native filter изолирована отдельным процессом с timeout.
 
-На реальной серии repair изменил `components 4682 → 1` и `non-manifold 57 → 9`, то есть был фактическим, а не пересчётом normals. Полностью устранять произвольные non-manifold junctions он не обещает.
+После исправления repair на контролируемом фантоме изменил boundary `60→0` и
+components `2→1`, сохранив физически крупную сферу. На реальной глобальной
+threshold-маске RIDER операция дала components `4682→1`, non-manifold `57→0`,
+но сохранила стол томографа. Это доказывает работу операции и одновременно
+показывает, почему keep-largest нельзя считать анатомической сегментацией.
 
 Экспортируется именно `active_mesh`, показанная в 3D. Binary STL содержит LPS-координаты в миллиметрах; STL сам единицу не хранит. Независимый parser подтвердил triangle count и bounds, Paint 3D открыл файл без ошибки.
 
@@ -85,13 +98,20 @@ Smoothing изменяет координаты, не меняя boundary/compon
 - offscreen GUI не обнаруживал Windows OpenGL framebuffer defect;
 - отсутствовали реальные исследования и end-to-end GUI pipeline.
 
-Добавлены негативные HU/geometry/memory случаи, независимый STL parser, topology assertions, no-op repair, non-manifold processing, stale worker/state tests, GUI folder-picker, настоящий Qt mouse click и проверка VTK TrackballCamera. Финально: **52 passed in 5.09s**; `pip check` — без конфликтов.
+Добавлены негативные HU/geometry/memory случаи, независимый STL parser,
+topology assertions, no-op repair, non-manifold processing, stale worker/state
+tests, GUI folder-picker, Qt mouse click, VTK TrackballCamera, diagnostics и
+регрессия физической площади компоненты. Финально: **56 passed in 5.83s** в
+рабочем и **56 passed in 8.70s** в чистом окружении; `pip check` — без конфликтов.
 
 ## Реальные публичные данные
 
 Использована официальная обезличенная коллекция [TCIA RIDER Pilot](https://www.cancerimagingarchive.net/collection/rider-pilot/) с двумя разными `StudyInstanceUID`. Политика TCIA описывает [деидентификацию перед публикацией](https://www.cancerimagingarchive.net/submission-and-de-identification-overview/). Загрузка выполнялась локально через [NBIA Search REST API](https://wiki.cancerimagingarchive.net/display/Public/NBIA%2BSearch%2BREST%2BAPI%2BGuide).
 
-Обе серии имеют 33×512×512 voxels; spacing и scalar range независимо совпали с `vtkDICOMImageReader`. Полные численные результаты приведены в `docs/TEST_RESULTS.md`. Датасеты не добавлены в Git.
+Обе RIDER-серии имеют 33×512×512 voxels и шаг 10 мм. Для сравнения добавлена
+публичная LIDC-IDRI серия 250×512×512 с шагом 1 мм. Spacing и scalar range
+тонкосрезовой серии независимо совпали с `vtkDICOMImageReader`. Полные численные
+результаты приведены в `docs/TEST_RESULTS.md`. Датасеты не добавлены в Git.
 
 ## Оценка по заданиям
 
@@ -100,14 +120,14 @@ Smoothing изменяет координаты, не меняя boundary/compon
 | Обязательная часть | 15 | **15.0** | GUI folder picker, две реальные CT, метаданные, HU, физическая geometry, threshold-пересчёт, 3D mask и включённый TrackballCamera доказаны. Classic single-frame — заявленный профиль, универсальность всех DICOM PDF не требует. |
 | Region Growing | 5 | **5.0** | Настоящий seed-based 6-connected алгоритм, регулируемый tolerance, cancel, Qt mouse click и реальные данные. Это не глобальная threshold mask. |
 | Marching Cubes | 3 | **3.0** | Реальная triangle surface, padding, oblique/spacing/LPS/normals и видимый OpenGL подтверждены. |
-| Обработка поверхности | 4 | **4.0** | Smoothing, topology-safe decimation и фактический repair работают и показываются с метриками до/после. На реальной серии repair дал components `4682→1`, non-manifold `57→9`. |
+| Обработка поверхности | 4 | **4.0** | Smoothing, topology-safe decimation и фактический repair работают и показываются с метриками до/после. Контролируемый repair дал boundary `60→0`, components `2→1`; keep-largest на реальном глобальном threshold может сохранить стол и потому выключен по умолчанию. |
 | STL | 3 | **3.0** | Экспортируется показанная active mesh; binary parser и VTK подтвердили triangle count/bounds, файл открыт сторонним Paint 3D. |
 | **Итого** | **30** | **30.0** | Все функции исходного рубрикатора реализованы и имеют проверяемые доказательства. Итоговую оценку формально выставляет преподаватель. |
 
 ## Оставшиеся риски
 
 - Реальные compressed JPEG/JPEG-LS/JPEG 2000 CT не испытаны, хотя decoder dependencies установлены; RLE и uncompressed покрыты тестами.
-- Peak RSS 569,4 MiB измерен на 8,65 млн voxels, а не у лимита 300 млн. Лимиты предотвращают очевидный OOM, но worst-case MC topology всё ещё может быть очень тяжёлой.
+- Peak RSS 1641 МиБ измерен на 65,5 млн voxels, а не у лимита 300 млн. Лимиты предотвращают очевидный OOM, но worst-case MC topology всё ещё может быть очень тяжёлой.
 - Без ресэмплинга не поддерживаются irregular spacing и gantry tilt; это честное ограничение, но может не принять конкретную серию преподавателя.
 - Repair уменьшает измеряемые дефекты, но не является универсальным manifold reconstruction algorithm.
 - Системная mouse automation была недоступна. Qt mouse event, folder-picker workflow и VTK TrackballCamera проверены автоматически, но человеку следует один раз выполнить rotate/zoom/pan перед защитой.
