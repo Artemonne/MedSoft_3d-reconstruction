@@ -185,8 +185,19 @@ def _repair_worker(
         poly = pv.PolyData(vertices, vtk_faces).triangulate().clean()
         repaired = poly.fill_holes(hole_size_mm).triangulate().clean()
         if keep_largest and repaired.n_cells:
+            connected = repaired.connectivity()
+            region_ids = np.asarray(
+                connected.cell_data["RegionId"], dtype=np.int64
+            )
+            sized = connected.compute_cell_sizes(
+                length=False, area=True, volume=False
+            )
+            areas = np.asarray(sized.cell_data["Area"], dtype=np.float64)
+            area_by_region = np.bincount(region_ids, weights=areas)
+            largest_region = int(np.argmax(area_by_region))
+            largest_cells = np.flatnonzero(region_ids == largest_region)
             repaired = (
-                repaired.connectivity(extraction_mode="largest")
+                connected.extract_cells(largest_cells)
                 .extract_surface(algorithm="dataset_surface")
                 .triangulate()
             )

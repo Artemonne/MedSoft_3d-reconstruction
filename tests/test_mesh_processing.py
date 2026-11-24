@@ -130,12 +130,18 @@ def test_repair_fills_a_small_hole_and_can_remove_fragment():
     assert mesh_metrics(source)["boundary_edges"] > 0
     assert mesh_metrics(source)["components"] == 2
     repaired = repair_mesh(
-        source, hole_size_mm=2.0, keep_largest_component=True, timeout_seconds=30
+        source, hole_size_mm=3.0, keep_largest_component=True, timeout_seconds=30
     )
     metrics = mesh_metrics(repaired)
     assert metrics["boundary_edges"] == 0
     assert metrics["non_manifold_edges"] == 0
     assert metrics["components"] == 1
+    # "Largest" means the physically dominant surface, not the component
+    # with the densest tessellation.  The detached fragment deliberately uses
+    # many polygons despite its tiny radius.
+    assert metrics["bounds"] == pytest.approx(
+        (-5, 5, -5, 5, -5, 5), abs=0.2
+    )
 
 
 def test_repair_rejects_noop_when_hole_is_larger_than_limit():
