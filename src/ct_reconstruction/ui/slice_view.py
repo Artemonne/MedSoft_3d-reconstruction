@@ -7,6 +7,8 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QImage, QMouseEvent, QPixmap
 from PySide6.QtWidgets import QLabel
 
+from ..diagnostics import mask_overlay_rgb
+
 
 class SliceView(QLabel):
     seed_selected = Signal(int, int)
@@ -21,14 +23,31 @@ class SliceView(QLabel):
         self._display_rect = (0, 0, 0, 0)
         self._seed_yx: tuple[int, int] | None = None
 
-    def set_slice(self, values: np.ndarray, seed_yx: tuple[int, int] | None = None) -> None:
+    def set_slice(
+        self,
+        values: np.ndarray,
+        seed_yx: tuple[int, int] | None = None,
+        mask: np.ndarray | None = None,
+    ) -> None:
         finite = np.asarray(values, dtype=np.float32)
-        low, high = -1000.0, 1000.0
-        normalized = np.clip((finite - low) / (high - low), 0, 1)
-        pixels = np.nan_to_num(normalized * 255, nan=0).astype(np.uint8)
-        height, width = pixels.shape
+        selected = (
+            np.zeros(finite.shape, dtype=np.bool_)
+            if mask is None
+            else np.asarray(mask, dtype=np.bool_)
+        )
+        pixels = mask_overlay_rgb(
+            finite,
+            selected,
+            window_center_hu=0.0,
+            window_width_hu=2000.0,
+        )
+        height, width, _channels = pixels.shape
         self._image = QImage(
-            pixels.data, width, height, int(pixels.strides[0]), QImage.Format.Format_Grayscale8
+            pixels.data,
+            width,
+            height,
+            int(pixels.strides[0]),
+            QImage.Format.Format_RGB888,
         ).copy()
         self._seed_yx = seed_yx
         self._render()

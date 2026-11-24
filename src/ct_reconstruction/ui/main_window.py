@@ -6,11 +6,13 @@ import os
 import threading
 from PySide6.QtCore import QThreadPool, QTimer, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-    QInputDialog, QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QSlider, QSpinBox, QSplitter, QStatusBar, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QProgressBar,
+    QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QStatusBar,
+    QVBoxLayout, QWidget,
 )
 
+from ..diagnostics import segmentation_statistics, spatial_quality
 from ..dicom_loader import SeriesCandidate, discover_series, load_series
 from ..mesh_processing import decimate_mesh, export_stl, mesh_metrics, repair_mesh, smooth_mesh
 from ..models import CTVolume, Mesh, Segmentation
@@ -35,12 +37,15 @@ class MainWindow(QMainWindow):
         self.segmentation: Segmentation | None = None
         self.original_mesh: Mesh | None = None
         self.active_mesh: Mesh | None = None
+        self.processed_mesh: Mesh | None = None
         self.seed_zyx: tuple[int, int, int] | None = None
         self._segmentation_version = 0
         self._volume_version = 0
         self._closing = False
         self._original_mesh_metrics: dict[str, object] | None = None
         self._active_mesh_metrics: dict[str, object] | None = None
+        self._processed_mesh_metrics: dict[str, object] | None = None
+        self._showing_original_for_comparison = False
         self._build_ui()
 
         self.threshold_timer = QTimer(self)
@@ -77,6 +82,13 @@ class MainWindow(QMainWindow):
             self.metadata_labels[key] = label
             metadata_form.addRow(title + ":", label)
         panel.addWidget(metadata_box)
+        self.quality_warning = QLabel("")
+        self.quality_warning.setWordWrap(True)
+        self.quality_warning.setStyleSheet(
+            "color:#f59e0b; background:#451a03; padding:6px; border-radius:4px"
+        )
+        self.quality_warning.hide()
+        panel.addWidget(self.quality_warning)
 
         segment_box = QGroupBox("Сегментация")
         segment_form = QFormLayout(segment_box)
@@ -86,6 +98,15 @@ class MainWindow(QMainWindow):
         self.threshold.setSuffix(" HU")
         self.threshold.valueChanged.connect(self._threshold_changed)
         segment_form.addRow("Порог ≥", self.threshold)
+        self.threshold_preset = QComboBox()
+        self.threshold_preset.addItem("Пользовательский", None)
+        self.threshold_preset.addItem("Лёгкие (≈ −500 HU)", -500)
+        self.threshold_preset.addItem("Мягкие ткани (≈ 40 HU)", 40)
+        self.threshold_preset.addItem("Кость (≈ 400 HU)", 400)
+        self.threshold_preset.addItem("Плотная кость (≈ 700 HU)", 700)
+        self.threshold_preset.setCurrentIndex(self.threshold_preset.findData(400))
+        self.threshold_preset.activated.connect(self._apply_threshold_preset)
+        segment_form.addRow("Пресет", self.threshold_preset)
         self.tolerance = QDoubleSpinBox()
         self.tolerance.setRange(0, 4096)
         self.tolerance.setValue(50)
@@ -97,10 +118,21 @@ class MainWindow(QMainWindow):
         segment_form.addRow(self.region_button)
         self.seed_label = QLabel("Seed не выбран")
         segment_form.addRow("Seed (z,y,x):", self.seed_label)
+        self.mask_statistics_label = QLabel("Маска не построена")
+        self.mask_statistics_label.setWordWrap(True)
+        segment_form.addRow("Маска:", self.mask_statistics_label)
+        self.overlay_checkbox = QCheckBox("Наложить маску на 2D-срез")
+        self.overlay_checkbox.setChecked(True)
+        self.overlay_checkbox.toggled.connect(self.update_slice_view)
+        segment_form.addRow(self.overlay_checkbox)
         panel.addWidget(segment_box)
 
         surface_box = QGroupBox("Поверхность")
         surface_layout = QVBoxLayout(surface_box)
+        self.mode_label = QLabel("Режим 3D: нет данных")
+        self.mode_label.setWordWrap(True)
+        self.mode_label.setStyleSheet("font-weight:600; color:#93c5fd")
+        surface_layout.addWidget(self.mode_label)
         self.marching_button = QPushButton("Построить Marching Cubes")
         self.marching_button.clicked.connect(self.build_surface)
         self.mask_button = QPushButton("Показать маску")
@@ -119,6 +151,24 @@ class MainWindow(QMainWindow):
         self.repair_button.clicked.connect(self.repair_surface)
         self.reset_mesh_button = QPushButton("Сбросить обработку")
         self.reset_mesh_button.clicked.connect(self.reset_mesh)
+        self.compare_mesh_button = QPushButton("Сравнить с исходной поверхностью")
+        self.compare_mesh_button.clicked.connect(self.toggle_mesh_comparison)
+        self.surface_edges_checkbox = QCheckBox("Показывать рёбра треугольников")
+        self.surface_edges_checkbox.toggled.connect(self._surface_style_changed)
+        self.volume_shading_checkbox = QCheckBox(
+            "Объёмное освещение (экспериментально)"
+        )
+        self.volume_shading_checkbox.setChecked(False)
+        self.volume_shading_checkbox.toggled.connect(self._volume_style_changed)
+        self.volume_interpolation_checkbox = QCheckBox(
+            "Линейная интерполяция (только показ)"
+        )
+        self.volume_interpolation_checkbox.setChecked(True)
+        self.volume_interpolation_checkbox.toggled.connect(
+            self._volume_interpolation_changed
+        )
+        self.reset_camera_button = QPushButton("Сбросить камеру")
+        self.reset_camera_button.clicked.connect(self._reset_camera)
         for widget in (self.marching_button, self.mask_button, self.smooth_button, self.decimate_button):
             surface_layout.addWidget(widget)
         repair_row.addWidget(self.hole_size)
@@ -126,6 +176,11 @@ class MainWindow(QMainWindow):
         surface_layout.addWidget(self.keep_largest)
         surface_layout.addWidget(self.repair_button)
         surface_layout.addWidget(self.reset_mesh_button)
+        surface_layout.addWidget(self.compare_mesh_button)
+        surface_layout.addWidget(self.surface_edges_checkbox)
+        surface_layout.addWidget(self.volume_shading_checkbox)
+        surface_layout.addWidget(self.volume_interpolation_checkbox)
+        surface_layout.addWidget(self.reset_camera_button)
         self.metrics_label = QLabel("Сетка не построена")
         self.metrics_label.setWordWrap(True)
         self.metrics_label.setMinimumHeight(72)
@@ -222,6 +277,13 @@ class MainWindow(QMainWindow):
         self.metadata_labels["patient_sex"].setText(study.display(study.patient_sex))
         self.metadata_labels["spacing"].setText(f"срез {dz:g}; строка {dr:g}; столбец {dc:g}")
         self.metadata_labels["slices"].setText(str(self.volume.source_count))
+        quality = spatial_quality(self.volume)
+        if quality.warning:
+            self.quality_warning.setText(quality.warning)
+            self.quality_warning.show()
+        else:
+            self.quality_warning.clear()
+            self.quality_warning.hide()
 
     def recalculate_threshold(self) -> None:
         if self.volume is None:
@@ -238,9 +300,18 @@ class MainWindow(QMainWindow):
         )
 
     def _threshold_changed(self) -> None:
+        preset_index = self.threshold_preset.findData(self.threshold.value())
+        self.threshold_preset.blockSignals(True)
+        self.threshold_preset.setCurrentIndex(max(0, preset_index))
+        self.threshold_preset.blockSignals(False)
         if self.volume is not None:
             self._invalidate_segmentation()
         self.threshold_timer.start()
+
+    def _apply_threshold_preset(self, index: int) -> None:
+        value = self.threshold_preset.itemData(index)
+        if value is not None:
+            self.threshold.setValue(int(value))
 
     def _region_parameters_changed(self) -> None:
         if self.segmentation is not None and self.segmentation.method == "region_growing":
@@ -269,8 +340,17 @@ class MainWindow(QMainWindow):
             return
         self.segmentation = segmentation
         self.viewer.show_mask(self.volume, segmentation)
-        count = int(segmentation.mask.sum())
-        self.statusBar().showMessage(f"Маска обновлена: {count:,} вокселей")
+        values = segmentation_statistics(self.volume, segmentation)
+        self.mask_statistics_label.setText(
+            f"{values.selected_voxels:,} вокселей "
+            f"({values.selected_fraction:.2%} валидного объёма); "
+            f"срезов: {values.active_slices}/{values.total_slices}"
+        )
+        self._set_mask_mode_label()
+        self.statusBar().showMessage(
+            f"Маска обновлена: {values.selected_voxels:,} вокселей"
+        )
+        self.update_slice_view()
         self._update_actions()
 
     def select_seed(self, y: int, x: int) -> None:
@@ -293,7 +373,10 @@ class MainWindow(QMainWindow):
             return
         z = self.slice_slider.value()
         seed = self.seed_zyx[1:] if self.seed_zyx and self.seed_zyx[0] == z else None
-        self.slice_view.set_slice(self.volume.data_hu[z], seed)
+        mask = None
+        if self.overlay_checkbox.isChecked() and self.segmentation is not None:
+            mask = self.segmentation.mask[z]
+        self.slice_view.set_slice(self.volume.data_hu[z], seed, mask)
 
     def build_surface(self) -> None:
         if self.volume is None or self.segmentation is None:
@@ -317,8 +400,11 @@ class MainWindow(QMainWindow):
             return
         self.original_mesh = mesh.copy()
         self.active_mesh = mesh
+        self.processed_mesh = None
         self._original_mesh_metrics = metrics
         self._active_mesh_metrics = metrics
+        self._processed_mesh_metrics = None
+        self._showing_original_for_comparison = False
         self._show_mesh(mesh, metrics)
 
     def _processed_mesh_ready(self, payload: tuple[Mesh, dict[str, object]]) -> None:
@@ -327,7 +413,10 @@ class MainWindow(QMainWindow):
             return
         previous_metrics = self._active_mesh_metrics
         self.active_mesh = mesh
+        self.processed_mesh = mesh.copy()
         self._active_mesh_metrics = metrics
+        self._processed_mesh_metrics = metrics
+        self._showing_original_for_comparison = False
         status = "Поверхность обработана"
         if previous_metrics is not None and mesh.operations[-1].startswith("decimate"):
             before_faces = int(previous_metrics["triangles"])
@@ -344,6 +433,10 @@ class MainWindow(QMainWindow):
         status: str = "Поверхность отображена",
     ) -> None:
         self.viewer.show_mesh(mesh)
+        stage = "исходная"
+        if mesh.operations and mesh.operations[-1] != "marching_cubes":
+            stage = f"обработанная — {mesh.operations[-1]}"
+        self.mode_label.setText(f"Режим 3D: поверхность Marching Cubes ({stage})")
         current = (
             f"Вершин: {values['vertices']:,}; треугольников: {values['triangles']:,}; "
             f"границ: {values['boundary_edges']}; non-manifold: "
@@ -365,7 +458,44 @@ class MainWindow(QMainWindow):
     def show_current_mask(self) -> None:
         if self.volume is not None and self.segmentation is not None:
             self.viewer.show_mask(self.volume, self.segmentation)
+            self._set_mask_mode_label()
             self._update_actions()
+
+    def _set_mask_mode_label(self) -> None:
+        if self.segmentation is None:
+            return
+        method = (
+            "порог HU"
+            if self.segmentation.method == "threshold"
+            else "Region Growing"
+        )
+        interpolation = (
+            "линейная интерполяция показа"
+            if self.viewer.volume_linear_interpolation
+            else "nearest без интерполяции"
+        )
+        self.mode_label.setText(
+            f"Режим 3D: бинарная маска — {method}; {interpolation}"
+        )
+
+    def _surface_style_changed(self, enabled: bool) -> None:
+        self.viewer.surface_edges = bool(enabled)
+        if self.viewer.current_mode == "mesh" and self.active_mesh is not None:
+            self.viewer.show_mesh(self.active_mesh)
+        self._update_actions()
+
+    def _volume_style_changed(self, enabled: bool) -> None:
+        self.viewer.volume_shading = bool(enabled)
+        if self.viewer.current_mode == "mask":
+            self.show_current_mask()
+
+    def _volume_interpolation_changed(self, enabled: bool) -> None:
+        self.viewer.volume_linear_interpolation = bool(enabled)
+        if self.viewer.current_mode == "mask":
+            self.show_current_mask()
+
+    def _reset_camera(self) -> None:
+        self.viewer.reset_camera_view()
 
     def smooth_surface(self) -> None:
         if self.active_mesh is not None:
@@ -404,8 +534,40 @@ class MainWindow(QMainWindow):
     def reset_mesh(self) -> None:
         if self.original_mesh is not None and self._original_mesh_metrics is not None:
             self.active_mesh = self.original_mesh.copy()
+            self.processed_mesh = None
             self._active_mesh_metrics = self._original_mesh_metrics
+            self._processed_mesh_metrics = None
+            self._showing_original_for_comparison = False
             self._show_mesh(self.active_mesh, self._active_mesh_metrics)
+
+    def toggle_mesh_comparison(self) -> None:
+        if (
+            self.original_mesh is None
+            or self._original_mesh_metrics is None
+            or self.processed_mesh is None
+            or self._processed_mesh_metrics is None
+        ):
+            return
+        if self._showing_original_for_comparison:
+            self.active_mesh = self.processed_mesh.copy()
+            self._active_mesh_metrics = self._processed_mesh_metrics
+            self._showing_original_for_comparison = False
+            status = "Показана обработанная поверхность"
+        else:
+            self.active_mesh = self.original_mesh.copy()
+            self._active_mesh_metrics = self._original_mesh_metrics
+            self._showing_original_for_comparison = True
+            status = "Показана исходная поверхность для сравнения"
+        self._show_mesh(
+            self.active_mesh,
+            self._active_mesh_metrics,
+            previous=(
+                self._processed_mesh_metrics
+                if self._showing_original_for_comparison
+                else self._original_mesh_metrics
+            ),
+            status=status,
+        )
 
     def export_surface(self) -> None:
         if self.active_mesh is None or self.segmentation is None:
@@ -462,14 +624,20 @@ class MainWindow(QMainWindow):
 
     def _invalidate_segmentation(self) -> None:
         self.segmentation = None
+        self.mask_statistics_label.setText("Маска не построена")
+        self.mode_label.setText("Режим 3D: нет данных")
         self._invalidate_mesh()
         self.viewer.clear()
+        self.update_slice_view()
 
     def _invalidate_mesh(self) -> None:
         self.original_mesh = None
         self.active_mesh = None
+        self.processed_mesh = None
         self._original_mesh_metrics = None
         self._active_mesh_metrics = None
+        self._processed_mesh_metrics = None
+        self._showing_original_for_comparison = False
         self.metrics_label.setText("Сетка не построена")
         self._update_actions()
 
@@ -479,6 +647,7 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(bool(self._cancel_events) and not self._closing)
         self.progress_bar.setVisible(bool(self._busy_tokens) and not self._closing)
         self.threshold.setEnabled(not busy)
+        self.threshold_preset.setEnabled(not busy)
         self.tolerance.setEnabled(not busy)
         self.slice_slider.setEnabled(not busy and self.volume is not None)
         self.slice_view.setEnabled(not busy and self.volume is not None)
@@ -488,11 +657,31 @@ class MainWindow(QMainWindow):
         mesh_ready = not busy and self.active_mesh is not None
         for widget in (self.smooth_button, self.decimate_button, self.repair_button, self.reset_mesh_button):
             widget.setEnabled(mesh_ready)
+        self.compare_mesh_button.setEnabled(
+            mesh_ready and self.processed_mesh is not None
+        )
+        self.compare_mesh_button.setText(
+            "Показать обработанную поверхность"
+            if self._showing_original_for_comparison
+            else "Сравнить с исходной поверхностью"
+        )
         self.export_button.setEnabled(
             mesh_ready and self.viewer.current_mode == "mesh"
         )
         self.hole_size.setEnabled(mesh_ready)
         self.keep_largest.setEnabled(mesh_ready)
+        self.surface_edges_checkbox.setEnabled(
+            not busy and self.viewer.current_mode == "mesh"
+        )
+        self.volume_shading_checkbox.setEnabled(
+            not busy and self.viewer.current_mode == "mask"
+        )
+        self.volume_interpolation_checkbox.setEnabled(
+            not busy and self.viewer.current_mode == "mask"
+        )
+        self.reset_camera_button.setEnabled(
+            not busy and self.viewer.current_mode != "empty"
+        )
 
     def _show_error(self, message: str) -> None:
         self.statusBar().showMessage(message)

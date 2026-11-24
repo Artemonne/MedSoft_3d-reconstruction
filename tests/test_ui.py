@@ -11,11 +11,11 @@ from ct_reconstruction.ui.main_window import MainWindow
 from ct_reconstruction.ui.slice_view import SliceView
 
 
-def make_volume() -> CTVolume:
+def make_volume(*, spacing=(2.0, 0.7, 0.8)) -> CTVolume:
     data = np.full((4, 5, 6), -1000, dtype=np.float32)
     data[1:3, 1:4, 2:5] = 600
     geometry = VolumeGeometry(
-        (2.0, 0.7, 0.8),
+        spacing,
         np.array([10.0, 20.0, 30.0]),
         np.array([1.0, 0, 0]),
         np.array([0, 1.0, 0]),
@@ -40,6 +40,13 @@ def test_main_window_threshold_surface_and_invalidation(qtbot):
     assert window.segmentation.mask.sum() == 18
     assert window.metadata_labels["patient"].text() == "Нет данных"
     assert window.viewer.current_mode == "mask"
+    assert not window.viewer.volume_shading
+    assert window.viewer.volume_linear_interpolation
+    assert not window.viewer.surface_edges
+    assert "18" in window.mask_statistics_label.text()
+    assert "15.00%" in window.mask_statistics_label.text()
+    assert "бинарная маска" in window.mode_label.text()
+    assert "линейная интерполяция показа" in window.mode_label.text()
 
     # C-order [z,y,x] must map to VTK's x-fastest point ordering without an
     # axis swap.  The deliberately asymmetric foreground catches symmetric
@@ -64,6 +71,15 @@ def test_main_window_threshold_surface_and_invalidation(qtbot):
     qtbot.waitUntil(lambda: not window._busy_tokens, timeout=5000)
     assert "До операции" in window.metrics_label.text()
     assert "удалено" in window.statusBar().currentMessage()
+    processed_operations = window.active_mesh.operations.copy()
+    assert window.compare_mesh_button.isEnabled()
+    window.toggle_mesh_comparison()
+    assert window.active_mesh.operations == ["marching_cubes"]
+    assert "исходная" in window.mode_label.text()
+    assert window.export_button.isEnabled()
+    window.toggle_mesh_comparison()
+    assert window.active_mesh.operations == processed_operations
+    assert "обработанная" in window.mode_label.text()
     window.show_current_mask()
     assert window.viewer.current_mode == "mask"
     assert not window.export_button.isEnabled()
@@ -78,6 +94,21 @@ def test_main_window_threshold_surface_and_invalidation(qtbot):
     qtbot.wait(350)
     qtbot.waitUntil(lambda: window.segmentation is not None and window.segmentation.mask.sum() == 0, timeout=5000)
     assert window.active_mesh is None
+
+
+def test_low_resolution_warning_and_editable_threshold_presets(qtbot):
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window._volume_loaded(make_volume(spacing=(10.0, 0.7, 0.8)))
+    qtbot.waitUntil(lambda: window.segmentation is not None, timeout=5000)
+    assert not window.quality_warning.isHidden()
+    assert "14.3" in window.quality_warning.text()
+
+    lung_index = window.threshold_preset.findData(-500)
+    window._apply_threshold_preset(lung_index)
+    assert window.threshold.value() == -500
+    window.threshold.setValue(123)
+    assert window.threshold_preset.currentIndex() == 0
     assert not window.export_button.isEnabled()
 
     window.select_seed(1, 2)
