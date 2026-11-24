@@ -146,7 +146,9 @@ class MainWindow(QMainWindow):
         self.hole_size.setRange(0.1, 1000)
         self.hole_size.setValue(5)
         self.hole_size.setSuffix(" мм")
-        self.keep_largest = QCheckBox("оставить крупнейший компонент")
+        self.keep_largest = QCheckBox(
+            "оставить крупнейший по площади компонент (может удалить анатомию)"
+        )
         self.repair_button = QPushButton("Исправить сетку")
         self.repair_button.clicked.connect(self.repair_surface)
         self.reset_mesh_button = QPushButton("Сбросить обработку")
