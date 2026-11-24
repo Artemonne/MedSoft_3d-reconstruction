@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 
 import numpy as np
+import pytest
 from PySide6.QtCore import QPoint, QThread, Qt
 
 from ct_reconstruction.models import CTVolume, StudyInfo, VolumeGeometry
@@ -39,6 +40,19 @@ def test_main_window_threshold_surface_and_invalidation(qtbot):
     assert window.segmentation.mask.sum() == 18
     assert window.metadata_labels["patient"].text() == "Нет данных"
     assert window.viewer.current_mode == "mask"
+
+    # C-order [z,y,x] must map to VTK's x-fastest point ordering without an
+    # axis swap.  The deliberately asymmetric foreground catches symmetric
+    # flatten/reshape mistakes that a cube cannot reveal.
+    vtk_mask = np.asarray(window.viewer._last_data.point_data["mask"])
+    assert vtk_mask.reshape(window.segmentation.mask.shape, order="C").tolist() == (
+        window.segmentation.mask.tolist()
+    )
+    zyx = np.array([2.0, 3.0, 4.0])
+    flat_index = (2 * 5 + 3) * 6 + 4
+    assert window.viewer._last_data.points[flat_index] == pytest.approx(
+        window.volume.geometry.index_zyx_to_lps(zyx)
+    )
 
     window.build_surface()
     qtbot.waitUntil(lambda: not window._busy_tokens, timeout=5000)
